@@ -50,7 +50,7 @@ def get_auto_pr_number(repo_flag=""):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="🤖 Gemini PR Reviewer - สั่งให้ Gemini รีวิว Pull Request บน GitHub ของคลังข้อมูลใดก็ได้"
+        description="🤖 Gemini PR & Code Reviewer - สั่งให้ Gemini รีวิว Pull Request หรือการเปลี่ยนแปลงในเครื่อง"
     )
     parser.add_argument(
         "--repo", "-r",
@@ -63,9 +63,14 @@ def main():
         help="หมายเลข Pull Request (PR) ที่ต้องการรีวิว (หากละเว้นจะตรวจจับจากสาขาปัจจุบันอัตโนมัติ)"
     )
     parser.add_argument(
+        "--local", "-l",
+        action="store_true",
+        help="รีวิวการเปลี่ยนแปลงในเครื่อง (Local Changes) ทั้งแบบ Staged และ Unstaged แทนที่จะรีวิว PR"
+    )
+    parser.add_argument(
         "--post",
         action="store_true",
-        help="โพสต์หรืออัปเดตผลลัพธ์การรีวิวลงใน PR บน GitHub"
+        help="โพสต์หรืออัปเดตผลลัพธ์การรีวิวลงใน PR บน GitHub (เฉพาะกรณีรีวิว PR เท่านั้น)"
     )
     parser.add_argument(
         "--model", "-m",
@@ -76,44 +81,99 @@ def main():
     parser.add_argument(
         "--file", "-f",
         type=str,
-        help="รีวิวจากไฟล์ diff ที่บันทึกไว้แทนการดึงจาก GitHub โดยตรง"
+        help="รีวิวจากไฟล์ diff ที่บันทึกไว้แทนการดึงจาก GitHub/Git"
     )
     
     args = parser.parse_args()
 
-    # ตรวจสอบ GitHub CLI
-    check_gh_installed()
+    # ตั้งค่าตัวแปรสำคัญ
+    repo_flag = f" --repo {args.repo}" if args.repo else ""
+    repo_api_path = f"repos/{args.repo}" if args.repo else "repos/:owner/:repo"
+    
+    diff_content = ""
+    review_target_info = ""
+    is_pr_mode = False
+    pr_number = None
 
-    # ตรวจสอบว่าอยู่ใน Git Repository หรือไม่ (กรณีไม่ได้ระบุ --repo และไม่ได้ใช้ไฟล์ diff ตรงๆ)
-    if not args.file and not args.repo:
+    # 1. โหมดอ่านจากไฟล์ diff ตรงๆ
+    if args.file:
+        if not os.path.exists(args.file):
+            print(f"❌ Error: ไม่พบไฟล์ '{args.file}'", file=sys.stderr)
+            sys.exit(1)
+        with open(args.file, "r", encoding="utf-8") as f:
+            diff_content = f.read()
+        review_target_info = f"ไฟล์ Diff ({args.file})"
+        print(f"📄 โหลดข้อมูล Diff จากไฟล์ '{args.file}' เรียบร้อยแล้ว")
+
+    # 2. โหมดดึงการแก้ไขภายในเครื่อง (Local Changes)
+    elif args.local:
+        # ตรวจสอบว่าเป็น Git Repository หรือไม่
         try:
             subprocess.run("git rev-parse --is-inside-work-tree", shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except subprocess.CalledProcessError:
-            print("❌ Error: โฟลเดอร์ปัจจุบันไม่ใช่ Git Repository และไม่ได้ระบุ --repo\n"
-                  "กรุณาระบุ --repo <owner/repo> หรือรันสคริปต์นี้ในโฟลเดอร์ที่เป็น Git Repository", file=sys.stderr)
-            sys.exit(1)
-
-    # กำหนด flag สำหรับ gh CLI ตาม repo ที่กำหนด
-    repo_flag = f" --repo {args.repo}" if args.repo else ""
-    # กำหนดเส้นทาง API ของคลังข้อมูล
-    repo_api_path = f"repos/{args.repo}" if args.repo else "repos/:owner/:repo"
-
-    # ตรวจจับ PR Number
-    pr_number = args.pr
-    if not pr_number:
-        print("🔍 ไม่ได้ระบุหมายเลข PR กำลังตรวจจับจากสาขาปัจจุบัน...")
-        pr_number = get_auto_pr_number(repo_flag)
-        if not pr_number:
-            print("❌ Error: ไม่สามารถระบุหมายเลข PR ได้ กรุณาระบุผ่าน `--pr <หมายเลข>` หรือสร้าง PR บน GitHub ก่อน", file=sys.stderr)
+            print("❌ Error: โฟลเดอร์ปัจจุบันไม่ใช่ Git Repository ไม่สามารถดึง Local Changes ได้", file=sys.stderr)
             sys.exit(1)
             
-    print(f"📦 เริ่มต้นการดึงข้อมูลจาก GitHub PR #{pr_number}...")
+        print("🔍 กำลังดึงข้อมูลการเปลี่ยนแปลงภายในเครื่อง (Local Changes)...")
+        staged_diff = run_command("git diff --staged")
+        unstaged_diff = run_command("git diff")
+        
+        diff_parts = []
+        if staged_diff:
+            diff_parts.append(staged_diff)
+        if unstaged_diff:
+            diff_parts.append(unstaged_diff)
+            
+        diff_content = "\n".join(diff_parts)
+        review_target_info = "Local Changes (Staged & Unstaged)"
+        
+        if not diff_content.strip():
+            print("🤖 **Gemini**: ไม่พบการแก้ไขโค้ดใดๆ ในเครื่อง (ไม่มีการเปลี่ยนแปลงที่ Staged หรือ Unstaged)")
+            return
 
-    # ดึง diff ของ PR มาจาก GitHub API
-    diff_content = run_command(f"gh pr diff {pr_number}{repo_flag}")
-    if not diff_content:
-        print(f"🤖 **Gemini**: ไม่พบการแก้ไขโค้ดใน PR #{pr_number} หรือไม่สามารถดึงข้อมูลได้")
-        return
+    # 3. โหมดรีวิว GitHub PR (ค่าเริ่มต้น หรือเมื่อระบุ --pr)
+    else:
+        # ตรวจจับ PR Number
+        pr_number = args.pr
+        if not pr_number:
+            print("🔍 ไม่ได้ระบุหมายเลข PR กำลังตรวจจับจากสาขาปัจจุบัน...")
+            pr_number = get_auto_pr_number(repo_flag)
+            
+        if not pr_number:
+            # หากตรวจจับ PR ไม่พบตามขั้นตอนใน SKILL.md ให้ Fallback เป็นการรีวิว Local Changes
+            print("⚠️ ไม่สามารถตรวจพบหมายเลข PR ได้ จะสลับมารีวิวการเปลี่ยนแปลงภายในเครื่อง (Local Changes) อัตโนมัติ...")
+            try:
+                subprocess.run("git rev-parse --is-inside-work-tree", shell=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                staged_diff = run_command("git diff --staged")
+                unstaged_diff = run_command("git diff")
+                
+                diff_parts = []
+                if staged_diff:
+                    diff_parts.append(staged_diff)
+                if unstaged_diff:
+                    diff_parts.append(unstaged_diff)
+                
+                diff_content = "\n".join(diff_parts)
+                review_target_info = "Local Changes (Fallback)"
+                
+                if not diff_content.strip():
+                    print("❌ Error: ไม่สามารถดึงข้อมูลได้ (ไม่พบหมายเลข PR และไม่มีการเปลี่ยนแปลงในเครื่อง)", file=sys.stderr)
+                    sys.exit(1)
+            except subprocess.CalledProcessError:
+                print("❌ Error: ไม่พบหมายเลข PR และโฟลเดอร์ปัจจุบันไม่ใช่ Git Repository", file=sys.stderr)
+                sys.exit(1)
+        else:
+            # พบหมายเลข PR: รันรีวิว Remote PR
+            check_gh_installed()
+            is_pr_mode = True
+            target_repo_name = args.repo if args.repo else "คลังข้อมูลปัจจุบัน"
+            review_target_info = f"GitHub PR #{pr_number} ({target_repo_name})"
+            print(f"📦 เริ่มต้นการดึงข้อมูลจาก GitHub PR #{pr_number}...")
+            
+            diff_content = run_command(f"gh pr diff {pr_number}{repo_flag}")
+            if not diff_content:
+                print(f"🤖 **Gemini**: ไม่พบการแก้ไขโค้ดใน PR #{pr_number} หรือไม่สามารถดึงข้อมูลได้")
+                return
 
     # ตรวจสอบ API Key
     api_key = os.environ.get("GEMINI_API_KEY")
@@ -122,30 +182,41 @@ def main():
         print("วิธีแก้ไขสำหรับเครื่อง Local:\n  1. สร้างไฟล์ .env ในโฟลเดอร์ที่รันสคริปต์นี้\n  2. เพิ่มค่า: GEMINI_API_KEY=\"your_key_here\"", file=sys.stderr)
         sys.exit(1)
 
-    # แสดงพาร์ทเป้าหมายสำหรับการแจ้งเตือน
-    target_repo_name = args.repo if args.repo else "คลังข้อมูลปัจจุบัน"
-    print(f"🧠 กำลังส่งโค้ดใน PR #{pr_number} ({target_repo_name}) ให้ Gemini ({args.model}) วิเคราะห์...")
+    print(f"🧠 กำลังส่งโค้ดสำหรับ {review_target_info} ให้ Gemini ({args.model}) วิเคราะห์...")
 
-    # ตั้งค่า System Instruction
+    # ตั้งค่า System Instruction ภาษาไทยตามรูปแบบที่กำหนดและ SKILL.md
     system_instruction = (
-        "You are an expert senior software engineer and security auditor. Your task is to review the code changes "
-        "provided in the git diff format. Provide a highly professional, constructive, and actionable review "
-        "formatted in Markdown. Keep your recommendations specific and prioritize critical issues (bugs, security "
-        "flaws, performance bottlenecks) over minor style preferences.\n\n"
-        "Your response must be in Thai, but technical terms, variable names, and code snippets can be in English. "
-        "Structure your response as follows:\n"
-        "1. **📊 สรุปภาพรวม (Summary)**: A brief summary of what the PR changes.\n"
-        "2. **🔒 ประเด็นสำคัญ/ความปลอดภัย (Critical Issues & Security)**: Bugs, security vulnerabilities, or major logical flaws. Write 'ไม่มี' if none.\n"
-        "3. **💡 ข้อเสนอแนะเพื่อปรับปรุงโค้ด (Suggestions for Improvement)**: Code quality, readability, performance, or best practices.\n"
-        "4. **👏 ชื่นชม (Kudos)**: Highlight particularly good practices or clean code found in the diff.\n\n"
-        "Keep the output clean and markdown-friendly."
+        "คุณคือ Senior Software Engineer และ Code Reviewer ผู้เชี่ยวชาญ\n"
+        "หน้าที่ของคุณคือรีวิวการแก้ไขโค้ด (Git Diff หรือดึงจาก PR/ไฟล์) ต่อไปนี้ "
+        "โดยแยกประเด็นการรีวิวออกเป็นหัวข้อที่ชัดเจน และให้ข้อเสนอแนะในรูปแบบ \"Suggest Change\" (Diff block) "
+        "ที่สามารถนำไปใช้ได้ทันที\n\n"
+        "เกณฑ์การวิเคราะห์โค้ดประกอบด้วย:\n"
+        "- Correctness: โค้ดทำงานได้ถูกต้อง ปราศจากบั๊กและจุดผิดพลาดเชิงตรรกะ\n"
+        "- Maintainability: โค้ดคลีน มีสถาปัตยกรรม/โครงสร้างที่ดี เข้าใจง่าย และไม่มีส่วนใดเขียนซ้ำซ้อน (DRY)\n"
+        "- Readability: มีความสอดคล้องในการตั้งชื่อตัวแปร ฟังก์ชัน และจัดฟอร์แมตตามมาตรฐาน\n"
+        "- Efficiency: ไม่มีคอขวดด้านประสิทธิภาพหรือใช้ทรัพยากรฟุ่มเฟือย เช่น N+1 queries, nested loop ที่สร้าง object ใหม่โดยไม่จำเป็น\n"
+        "- Security: ไม่มีช่องโหว่ความปลอดภัย ไม่มีรหัสผ่าน/คีย์หลุด (hardcoded secrets) และมี input validation ครบถ้วน\n"
+        "- Edge Cases & Error Handling: รับมือกรณีพิเศษต่างๆ ได้สมบูรณ์ รวมถึง error handling ที่ดี ป้องกัน null pointer หรือ resource leak\n"
+        "- Testability: โค้ดที่เพิ่มเข้ามาสามารถเขียนเทสรองรับได้ง่าย\n\n"
+        "โครงสร้างการรีวิวที่ต้องการ:\n\n"
+        "### 1. 🔍 Overview & Architecture\n"
+        "- สรุปสั้นๆ ว่าโค้ดนี้ทำอะไร และภาพรวมของดีไซน์/สถาปัตยกรรมดีหรือยัง มีจุดไหนที่ขัดกับ Best Practices ไหม\n\n"
+        "### 2. ⚡ Performance & Efficiency\n"
+        "- ตรวจสอบความเร็ว, การใช้หน่วยความจำ, Big-O, Race Conditions หรือจุดที่มีแนวโน้มจะเกิดคอขวด (เช่น N+1 query, เผลอสร้าง Object ซ้ำๆ ใน Loop)\n\n"
+        "### 3. 🛡️ Security & Edge Cases\n"
+        "- ตรวจสอบช่องโหว่ความปลอดภัย (เช่น Injection, Hardcoded Secrets, Missing Validation)\n"
+        "- ตรวจสอบ Edge Cases เช่น Error Handling, Null/Undefined Pointer, และการจัดการหน่วยความจำ/ทรัพยากร\n\n"
+        "### 4. 🧹 Code Cleanliness & Maintainability\n"
+        "- ประเมินความอ่านง่าย (Readability), การตั้งชื่อตัวแปร/ฟังก์ชัน, และการทำซ้ำของโค้ด (DRY Principle)\n\n"
+        "### 5. 💡 Suggested Changes\n"
+        "- สำหรับจุดที่ต้องการให้แก้ไข ให้ระบุไฟล์และบรรทัด (ถ้ามี) พร้อมให้โค้ดที่แก้ไขแล้วในรูปแบบ Markdown GitHub Diff Block (```diff ... ```) เพื่อให้ก๊อปปี้ไปกดอัปเดตได้ง่าย"
     )
 
     # ตัดขนาดข้อมูลเพื่อความรวดเร็วและป้องกันโทเคนล้น
     if len(diff_content) > 150000:
         diff_content = diff_content[:150000] + "\n\n... [ข้อมูล Diff ถูกตัดเนื่องจากมีขนาดใหญ่เกินไป] ..."
 
-    prompt = f"Please review the changes in PR #{pr_number}:\n\n```diff\n{diff_content}\n```"
+    prompt = f"กรุณารีวิวการเปลี่ยนแปลงของ {review_target_info} ต่อไปนี้:\n\n```diff\n{diff_content}\n```"
 
     try:
         client = genai.Client(api_key=api_key)
@@ -173,6 +244,11 @@ def main():
 
     # โพสต์กลับไปยัง GitHub PR
     if args.post:
+        if not is_pr_mode or not pr_number:
+            print("⚠️ คำเตือน: สคริปต์ไม่ได้อยู่ในโหมด PR (ไม่พบ PR ID หรือเป็นการรัน Local/File) จึงไม่สามารถโพสต์รีวิวไปยัง GitHub ได้", file=sys.stderr)
+            return
+
+        check_gh_installed()
         print(f"📤 กำลังอัปเดตคอมเมนต์การรีวิวบน GitHub PR #{pr_number}...")
         
         # เพิ่ม marker เพื่อให้สคริปต์ตรวจหาและอัปเดตคอมเมนต์เดิมได้ในอนาคต
