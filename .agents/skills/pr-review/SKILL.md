@@ -36,7 +36,7 @@ Evaluate the code changes against these pillars:
 - **Testability**: Ensure modified sections can be easily covered by unit tests.
 
 ### 4. Format the Feedback (in Thai)
-The response must be structured into the following 5 sections in Thai, using technical English terms where appropriate:
+The response must be structured into the following 5 sections in Thai, using technical English terms where appropriate, and must explicitly mention the AI model used for the review at the end of the feedback.
 
 ```markdown
 ### 1. 🔍 Overview & Architecture
@@ -53,7 +53,12 @@ The response must be structured into the following 5 sections in Thai, using tec
 - ประเมินความอ่านง่าย (Readability), การตั้งชื่อตัวแปร/ฟังก์ชัน, และการทำซ้ำของโค้ด (DRY Principle)
 
 ### 5. 💡 Suggested Changes
-- สำหรับจุดที่ต้องการให้แก้ไข ให้ระบุไฟล์และบรรทัด (ถ้ามี) พร้อมให้โค้ดที่แก้ไขแล้วในรูปแบบ Markdown GitHub Diff Block (```diff ... ```) เพื่อให้ก๊อปปี้ไปกดอัปเดตได้ง่าย
+- สำหรับแต่ละจุดที่ต้องการให้แก้ไข ให้ระบุ **ระดับความรุนแรง (Severity Level)** (เช่น 🔴 Critical, 🟠 High, 🟡 Medium, 🔵 Low, ⚪ Nitpick)
+- ให้ระบุ **ประเภทของผลกระทบ (Impact Tag)** กำกับไว้ด้วย (เช่น `[Performance]`, `[Bug]`, `[Security]`, `[Cleanliness]`, `[Best Practice]`)
+- ระบุไฟล์และบรรทัด (ถ้ามี) พร้อมให้โค้ดที่แก้ไขแล้วในรูปแบบ Markdown GitHub Diff Block (```diff ... ```) เพื่อให้ก๊อปปี้ไปกดอัปเดตได้ง่าย
+
+---
+_🤖 รีวิวนี้สร้างขึ้นโดยอัตโนมัติด้วย AI Model: [ระบุชื่อรุ่นของ AI เช่น Gemini 3.5 Flash หรือ Gemini 1.5 Pro]_
 ```
 
 ### 5. Post the Comment to GitHub
